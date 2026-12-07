@@ -1,14 +1,70 @@
 name: 'Tests: node.js >= 20'
 
-on: [pull_request, push]
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'tape test file glob to run instead of the full suite'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
+env:
+  # npm >= 12 (what ljharb/actions/node/install upgrades to on node 22+) refuses git
+  # dependencies by default; the devDependency tree pulls fs-extra from github.
+  NPM_CONFIG_ALLOW_GIT: all
+
 jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      latest: ${{ steps.set-matrix.outputs.requireds }}
+      nonlatest: ${{ steps.set-matrix.outputs.optionals }}
+    steps:
+      - uses: ljharb/actions/node/matrix@main
+        id: set-matrix
+        with:
+          versionsAsRoot: true
+          type: minors
+          preset: '>= 20'
+
   tests:
-    uses: ljharb/actions/.github/workflows/node.yml@main
-    with:
-      range: '>= 20'
-      type: minors
-      command: npm run tests-only
+    needs: [matrix]
+    name: 'latest - ${{ matrix.node-version }}'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ${{ fromJson(needs.matrix.outputs.latest) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ljharb/actions/node/install@main
+        name: 'nvm install ${{ matrix.node-version }} && npm install'
+        with:
+          node-version: ${{ matrix.node-version }}
+          skip-ls-check: ${{ startsWith(matrix.node-version, '0') && 'true' || 'false' }}
+      - run: ${{ inputs.test-filter && format('./node_modules/.bin/tape {0}', inputs.test-filter) || 'npm run tests-only' }}
+
+  tests-nonlatest:
+    needs: [matrix, tests]
+    if: ${{ needs.matrix.outputs.nonlatest != '[]' }}
+    name: 'non-latest - ${{ matrix.node-version }}'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ${{ fromJson(needs.matrix.outputs.nonlatest) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ljharb/actions/node/install@main
+        name: 'nvm install ${{ matrix.node-version }} && npm install'
+        with:
+          node-version: ${{ matrix.node-version }}
+          skip-ls-check: ${{ startsWith(matrix.node-version, '0') && 'true' || 'false' }}
+      - run: ${{ inputs.test-filter && format('./node_modules/.bin/tape {0}', inputs.test-filter) || 'npm run tests-only' }}
